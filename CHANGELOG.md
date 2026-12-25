@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+`tenant_drill` leaves out rows without a tenant. It took them for a tenant of their own, so on a table with many of them it said that a fence
+that holds does not. The policies are as in 0.2.0, and `apply` need not be run again.
+
 ## 0.2.0
 
 The tenant policy reads its setting once, in a sub-select, and compares it in the column's own type,

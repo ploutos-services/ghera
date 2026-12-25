@@ -20,7 +20,7 @@ and then, connected as the owner the way a service is:
   6. a scope dies with its transaction: after COMMIT the same connection sees zero rows; the
      request-scoped path (scope, app_scope, apply_scope, apply_app_scope) declares as documented;
   7. a tenant-free table nobody classified turns the status read red;
-  8. the command line's --drill passes; remove puts the database back.
+  8. the command line's --drill passes, with rows that have no tenant too; remove puts the database back.
 
 Exit 0 when every check held. The database and role are dropped at the end whatever happens.
 """
@@ -206,6 +206,20 @@ def main():
                             '--other', 'garden:plot'], env=env, capture_output=True, text=True)
         print(r.stdout.rstrip())
         check('python -m ghera --drill passes', r.returncode == 0, r.stderr.strip()[-300:])
+        with o.cursor() as cur:                 # rows that are nobody's, more of them than any tenant has
+            cur.execute('ALTER TABLE invoice ALTER tenant_id DROP NOT NULL')
+            g.span_this_transaction(o)
+            cur.execute('INSERT INTO invoice (tenant_id, amount) SELECT NULL, 1 FROM generate_series(1, 9)')
+        o.commit()
+        r = subprocess.run([sys.executable, '-m', 'ghera', '--dsn', owner_dsn(), '--declaration',
+                            'demo.declaration:DEMO', '--drill', '--home', 'kitchen:recipe',
+                            '--other', 'garden:plot'], env=env, capture_output=True, text=True)
+        check('... and with rows without a tenant, which no tenant sees and are not one', r.returncode == 0 and 'tenant None' not in r.stdout,
+              r.stdout.strip()[-600:])
+        g.span_this_transaction(o)
+        with o.cursor() as cur:
+            cur.execute('DELETE FROM invoice WHERE tenant_id IS NULL')
+        o.commit()
         r = subprocess.run([sys.executable, '-m', 'ghera', '--dsn', owner_dsn(), '--declaration',
                             'demo.declaration:DEMO', '--remove'], env=env, capture_output=True, text=True)
         check('--remove exits 0', r.returncode == 0, r.stderr.strip()[-300:])

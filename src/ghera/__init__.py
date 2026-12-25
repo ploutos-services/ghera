@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterator, Mapping, Optional, Union
 
 __all__ = ['Declaration', 'Ghera', '__version__']
-__version__ = '0.2.0'
+__version__ = '0.2.1'
 
 # Names and values ghera writes into DDL and policy text. The Declaration is trusted input, written
 # by the service's own developers, but a name that does not match is refused rather than quoted
@@ -248,7 +248,7 @@ class Ghera:
     def tenant_drill(self, conn) -> int:
         """Prove the tenant fence on this database: on the tenant table with the most rows, each of
         two tenants sees exactly its own rows, spanning sees all, and an undeclared transaction sees
-        none. Every arm is a measured count against the spanning truth."""
+        none. A row without a tenant is nobody's, and is left out of the counts. Every arm is a measured count against the spanning truth."""
         def count(table: str, value: Optional[str], where: str = '') -> int:
             self.set_tenant(conn, value if value is not None else '')
             with self._cur(conn) as cur:
@@ -266,7 +266,7 @@ class Ghera:
 
         best, best_n = None, 0
         for table, _ in self.tenant_tables(conn):
-            n = count(table, self.d.span_all)
+            n = count(table, self.d.span_all, f'WHERE {self.d.tenant_column} IS NOT NULL')
             if n > best_n:
                 best, best_n = table, n
         if best is None:
@@ -275,8 +275,8 @@ class Ghera:
         self.set_tenant(conn, self.d.span_all)
         with self._cur(conn) as cur:
             col = self.d.tenant_column
-            live = f'WHERE NOT {self.d.deleted_column}' if self.d.deleted_column and \
-                dict(self.tenant_tables(conn)).get(best) else ''
+            live = f'WHERE {col} IS NOT NULL' + (f' AND NOT {self.d.deleted_column}' if self.d.deleted_column and
+                                                 dict(self.tenant_tables(conn)).get(best) else '')
             cur.execute(f'SELECT {col}::text AS t, count(*) AS n FROM {self._t(best)} {live} GROUP BY 1 ORDER BY 2 DESC LIMIT 2')
             per = [(r['t'], r['n']) for r in cur.fetchall()]
         conn.rollback()
