@@ -5,6 +5,7 @@ DEMO = Declaration(
     tenant_setting='demo.tenant',
     app_setting='demo.application',
     tenant_column='tenant_id',
+    tenant_type='integer',
     deleted_column='is_deleted',
     owners=lambda: {'recipe': 'kitchen', 'plot': 'garden'},
     open_to=lambda: {'plot': ('kitchen',)},

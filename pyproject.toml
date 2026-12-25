@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ghera"
-version = "0.1.0"
+version = "0.2.0"
 description = "Tenant and application fences on PostgreSQL row-level security, for a service that reaches its database as one role"
 readme = "README.md"
 license = { text = "Apache-2.0" }

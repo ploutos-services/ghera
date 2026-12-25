@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterator, Mapping, Optional, Union
 
 __all__ = ['Declaration', 'Ghera', '__version__']
-__version__ = '0.1.0'
+__version__ = '0.2.0'
 
 # Names and values ghera writes into DDL and policy text. The Declaration is trusted input, written
 # by the service's own developers, but a name that does not match is refused rather than quoted
@@ -63,6 +63,11 @@ def _ok(kind: str, value: str, pattern) -> str:
     return value
 
 
+# The tenant column types ghera can compare natively, and for an integer type the digits that always
+# fit it: a longer setting is no tenant rather than an overflow error.
+_TENANT_TYPES = {'text': None, 'integer': 9, 'bigint': 18}
+
+
 def _nothing() -> dict:
     return {}
 
@@ -74,6 +79,10 @@ class Declaration:
     tenant_setting: str                     # the transaction setting naming the tenant, e.g. 'app.tenant'
     app_setting: str                        # the transaction setting naming the application, e.g. 'app.application'
     tenant_column: str = 'tenant_id'
+    # table -> the column naming its tenant, where it is not tenant_column: a tenants table whose
+    # tenant is its own id. The table is still found by carrying tenant_column.
+    tenant_column_of: Callable[[], Mapping[str, str]] = _nothing
+    tenant_type: str = 'text'               # 'integer' or 'bigint' compares natively; 'text' casts the column to text
     deleted_column: Optional[str] = 'is_deleted'   # None: no soft delete
     span_all: str = 'ALL_TENANTS'           # the sentinel for the service's own machinery
     schema: str = 'public'
@@ -100,6 +109,8 @@ class Ghera:
             _ok(kind, v, pat)
         if decl.deleted_column is not None:
             _ok('deleted_column', decl.deleted_column, _NAME)
+        if decl.tenant_type not in _TENANT_TYPES:
+            raise ValueError(f'ghera: tenant_type {decl.tenant_type!r} is not one of {", ".join(_TENANT_TYPES)}')
         self.d = decl
         self._scope: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(decl.scope_var, default=None)
         self._app: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(decl.app_var, default=None)
@@ -117,15 +128,28 @@ class Ghera:
         return conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
 
     # ── the tenant fence ────────────────────────────────────────────────────────────────────────────
-    def tenant_policy_sql(self, has_deleted: bool) -> str:
+    def tenant_policy_sql(self, has_deleted: bool, column: Optional[str] = None) -> str:
         """One table's tenant policy. The deleted half is in the SAME policy: permissive policies are
-        ORed, so a second policy would read 'the tenant matches OR the row is live'."""
-        g, s, col = self.d.tenant_setting, self.d.span_all, self.d.tenant_column
-        tenant = (f"current_setting('{g}', true) = '{s}'"
-                  f" OR {col}::text = current_setting('{g}', true)")
-        live = f" AND (current_setting('{g}', true) = '{s}' OR NOT {self.d.deleted_column})" \
-            if has_deleted and self.d.deleted_column else ""
-        return f"({tenant}){live}"
+        ORed, so a second policy would read 'the tenant matches OR the row is live'.
+
+        THE SETTING IS READ ONCE, in a sub-select, and compared in the column's own type. Read inline
+        on every row and compared as text (`col::text = current_setting(...)`, 0.1.0), Postgres can
+        estimate neither half: it expected 1 row of 76,061 and rescanned a joined table once per row,
+        53.5 s for a query that takes 144 ms in this form (measured 2026-11-11). A sub-select is an
+        initplan, computed once per query, so the tenant arm is an equality on the column the planner
+        can estimate. An integer setting is cast only when it is plain digits short enough to fit;
+        anything else is NULL, which matches no row, so a malformed setting still sees nothing."""
+        g, s = self.d.tenant_setting, self.d.span_all
+        col = _ok('tenant column', column, _NAME) if column else self.d.tenant_column
+        digits = _TENANT_TYPES[self.d.tenant_type]
+        setting = f"(SELECT current_setting('{g}', true))"
+        if digits is None:
+            tenant = f"{col}::text = {setting}"     # any column type, compared as text, as 0.1.0 did
+        else:
+            tenant = (f"{col} = (SELECT CASE WHEN v ~ '^[0-9]{{1,{digits}}}$' THEN v::{self.d.tenant_type} END "
+                      f"FROM current_setting('{g}', true) AS v)")
+        live = f" AND NOT {self.d.deleted_column}" if has_deleted and self.d.deleted_column else ""
+        return f"({setting} = '{s}') OR ({tenant}{live})"
 
     def tenant_tables(self, conn) -> list[tuple[str, bool]]:
         """(table, has the deleted column) for every table carrying the tenant column."""
@@ -146,6 +170,7 @@ class Ghera:
     def apply_tenant(self, conn, only: Optional[list[str]] = None) -> list[str]:
         """ENABLE, FORCE and the policy on every tenant table. Idempotent; commits nothing."""
         done = []
+        column_of = self.d.tenant_column_of()
         for table, has_deleted in self.tenant_tables(conn):
             if only is not None and table not in only:
                 continue
@@ -154,7 +179,7 @@ class Ghera:
                 cur.execute(f'ALTER TABLE {self._t(table)} FORCE ROW LEVEL SECURITY')
                 cur.execute(f'DROP POLICY IF EXISTS {self.d.tenant_policy} ON {self._t(table)}')
                 cur.execute(f'CREATE POLICY {self.d.tenant_policy} ON {self._t(table)} '
-                            f'USING ({self.tenant_policy_sql(has_deleted)})')
+                            f'USING ({self.tenant_policy_sql(has_deleted, column_of.get(table))})')
             done.append(table)
         return done
 

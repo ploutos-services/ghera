@@ -56,7 +56,7 @@ a boundary was there.
 
 ## Install
 
-    pip install git+https://github.com/ploutosservices/ghera
+    pip install git+https://github.com/ploutos-services/ghera
 
 ghera needs Python 3.10 or later, psycopg2 and PostgreSQL 13 or later. Its drill has been run on PostgreSQL
 17 with Python 3.13; the compose demo uses PostgreSQL 16 and Python 3.12.
