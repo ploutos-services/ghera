@@ -42,9 +42,9 @@ from __future__ import annotations
 
 import contextvars
 import re
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
-from typing import Callable, Iterator, Mapping, Optional, Union
+from dataclasses import dataclass
 
 __all__ = ['Declaration', 'Ghera', '__version__']
 __version__ = '0.2.1'
@@ -83,7 +83,7 @@ class Declaration:
     # tenant is its own id. The table is still found by carrying tenant_column.
     tenant_column_of: Callable[[], Mapping[str, str]] = _nothing
     tenant_type: str = 'text'               # 'integer' or 'bigint' compares natively; 'text' casts the column to text
-    deleted_column: Optional[str] = 'is_deleted'   # None: no soft delete
+    deleted_column: str | None = 'is_deleted'   # None: no soft delete
     span_all: str = 'ALL_TENANTS'           # the sentinel for the service's own machinery
     schema: str = 'public'
     tenant_policy: str = 'ghera_tenant'
@@ -112,8 +112,8 @@ class Ghera:
         if decl.tenant_type not in _TENANT_TYPES:
             raise ValueError(f'ghera: tenant_type {decl.tenant_type!r} is not one of {", ".join(_TENANT_TYPES)}')
         self.d = decl
-        self._scope: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(decl.scope_var, default=None)
-        self._app: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(decl.app_var, default=None)
+        self._scope: contextvars.ContextVar[str | None] = contextvars.ContextVar(decl.scope_var, default=None)
+        self._app: contextvars.ContextVar[str | None] = contextvars.ContextVar(decl.app_var, default=None)
 
     def _t(self, table: str) -> str:
         """A table's qualified, quoted name."""
@@ -128,7 +128,7 @@ class Ghera:
         return conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
 
     # ── the tenant fence ────────────────────────────────────────────────────────────────────────────
-    def tenant_policy_sql(self, has_deleted: bool, column: Optional[str] = None) -> str:
+    def tenant_policy_sql(self, has_deleted: bool, column: str | None = None) -> str:
         """One table's tenant policy. The deleted half is in the SAME policy: permissive policies are
         ORed, so a second policy would read 'the tenant matches OR the row is live'.
 
@@ -167,7 +167,7 @@ class Ghera:
             """, [self.d.deleted_column or '', self.d.schema, self.d.tenant_column])
             return [(r['tablename'], bool(r['has_deleted'])) for r in cur.fetchall()]
 
-    def apply_tenant(self, conn, only: Optional[list[str]] = None) -> list[str]:
+    def apply_tenant(self, conn, only: list[str] | None = None) -> list[str]:
         """ENABLE, FORCE and the policy on every tenant table. Idempotent; commits nothing."""
         done = []
         column_of = self.d.tenant_column_of()
@@ -183,7 +183,7 @@ class Ghera:
             done.append(table)
         return done
 
-    def remove_tenant(self, conn, only: Optional[list[str]] = None) -> list[str]:
+    def remove_tenant(self, conn, only: list[str] | None = None) -> list[str]:
         """The exact inverse, for drills."""
         done = []
         for table, _ in self.tenant_tables(conn):
@@ -249,7 +249,7 @@ class Ghera:
         """Prove the tenant fence on this database: on the tenant table with the most rows, each of
         two tenants sees exactly its own rows, spanning sees all, and an undeclared transaction sees
         none. A row without a tenant is nobody's, and is left out of the counts. Every arm is a measured count against the spanning truth."""
-        def count(table: str, value: Optional[str], where: str = '') -> int:
+        def count(table: str, value: str | None, where: str = '') -> int:
             self.set_tenant(conn, value if value is not None else '')
             with self._cur(conn) as cur:
                 cur.execute(f'SELECT count(*) AS n FROM {self._t(table)} {where}')
@@ -366,7 +366,7 @@ class Ghera:
         """Prove the application fence both ways: `home` and `other` are (application, a table it
         owns). Each sees its own; `other` is refused home's table; home sees other's table only if
         it is declared open to home; nothing declared sees nothing."""
-        def count(table: str, app: Optional[str], span: bool = False) -> int:
+        def count(table: str, app: str | None, span: bool = False) -> int:
             self.set_tenant(conn, self.d.span_all if span else '')
             with conn.cursor() as cur:
                 cur.execute('SELECT set_config(%s, %s, true)', [self.d.app_setting, app or ''])
@@ -420,21 +420,21 @@ class Ghera:
         yield
 
     # ── declaring, per request: a context variable a connection pool applies to each transaction ───
-    def _norm(self, value: Union[int, str]) -> str:
+    def _norm(self, value: int | str) -> str:
         return self.d.span_all if value == self.d.span_all else str(int(value))
 
     @contextmanager
-    def scope(self, value: Union[int, str]) -> Iterator[None]:
+    def scope(self, value: int | str) -> Iterator[None]:
         token = self._scope.set(self._norm(value))
         try:
             yield
         finally:
             self._scope.reset(token)
 
-    def set_scope(self, value: Union[int, str]) -> None:
+    def set_scope(self, value: int | str) -> None:
         self._scope.set(self._norm(value))
 
-    def current_scope(self) -> Optional[str]:
+    def current_scope(self) -> str | None:
         return self._scope.get()
 
     def apply_scope(self, conn) -> None:
@@ -455,7 +455,7 @@ class Ghera:
         finally:
             self._app.reset(token)
 
-    def current_app(self) -> Optional[str]:
+    def current_app(self) -> str | None:
         return self._app.get()
 
     def apply_app_scope(self, conn) -> None:

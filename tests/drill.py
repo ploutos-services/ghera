@@ -39,8 +39,8 @@ PKG_PARENT = os.path.join(ROOT, 'src') if os.path.isdir(os.path.join(ROOT, 'src'
 sys.path.insert(0, PKG_PARENT)
 sys.path.insert(0, ROOT)                        # demo.declaration
 
-from ghera import Ghera                          # noqa: E402
-from demo.declaration import DEMO               # noqa: E402
+from demo.declaration import DEMO
+from ghera import Ghera
 
 ADMIN = os.environ['ADMIN_DSN']
 OWNER_PW = secrets.token_hex(16)                # a throwaway role's, made for this run
@@ -109,8 +109,8 @@ def main():
         cur.execute('CREATE DATABASE ghera_drill OWNER ghera_owner')
     try:
         o = psycopg2.connect(owner_dsn())
-        with o.cursor() as cur:
-            cur.execute(open(os.path.join(ROOT, 'demo', 'schema.sql')).read())
+        with open(os.path.join(ROOT, 'demo', 'schema.sql')) as f, o.cursor() as cur:
+            cur.execute(f.read())
         o.commit()
         g = Ghera(DEMO)
         S = DEMO.span_all
@@ -203,7 +203,7 @@ def main():
         env = {**os.environ, 'PYTHONPATH': os.pathsep.join([PKG_PARENT, ROOT])}
         r = subprocess.run([sys.executable, '-m', 'ghera', '--dsn', owner_dsn(), '--declaration',
                             'demo.declaration:DEMO', '--drill', '--home', 'kitchen:recipe',
-                            '--other', 'garden:plot'], env=env, capture_output=True, text=True)
+                            '--other', 'garden:plot'], env=env, capture_output=True, text=True, check=False)
         print(r.stdout.rstrip())
         check('python -m ghera --drill passes', r.returncode == 0, r.stderr.strip()[-300:])
         with o.cursor() as cur:                 # rows that are nobody's, more of them than any tenant has
@@ -213,7 +213,7 @@ def main():
         o.commit()
         r = subprocess.run([sys.executable, '-m', 'ghera', '--dsn', owner_dsn(), '--declaration',
                             'demo.declaration:DEMO', '--drill', '--home', 'kitchen:recipe',
-                            '--other', 'garden:plot'], env=env, capture_output=True, text=True)
+                            '--other', 'garden:plot'], env=env, capture_output=True, text=True, check=False)
         check('... and with rows without a tenant, which no tenant sees and are not one', r.returncode == 0 and 'tenant None' not in r.stdout,
               r.stdout.strip()[-600:])
         g.span_this_transaction(o)
@@ -221,7 +221,7 @@ def main():
             cur.execute('DELETE FROM invoice WHERE tenant_id IS NULL')
         o.commit()
         r = subprocess.run([sys.executable, '-m', 'ghera', '--dsn', owner_dsn(), '--declaration',
-                            'demo.declaration:DEMO', '--remove'], env=env, capture_output=True, text=True)
+                            'demo.declaration:DEMO', '--remove'], env=env, capture_output=True, text=True, check=False)
         check('--remove exits 0', r.returncode == 0, r.stderr.strip()[-300:])
         check('removed: the owner reads every invoice and recipe again with nothing declared',
               count(o, 'invoice') == 6 and count(o, 'recipe') == 2)
